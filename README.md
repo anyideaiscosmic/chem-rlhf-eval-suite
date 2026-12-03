@@ -6,16 +6,33 @@ An open-source, NDA-safe **RLHF evaluation suite, hard-rubric specification, and
 
 ---
 
+## Batch 1 Evaluation Highlights
+
+| Metric | Batch 1 Result |
+| :--- | :--- |
+| **Validated Preference Pairs** | **12 / 12** (`[PASS]` under `scripts/validate_dataset.py`) |
+| **Subdomain Coverage** | Organic Stereochemistry (3) · Analytical Stoichiometry (3) · Physical Thermodynamics (3) · Biochemistry Kinetics (3) |
+| **Mean Rubric Score (Chosen vs. Rejected)** | **20.00 / 20** vs. **12.50 / 20** (Mean Margin: **+7.50**) |
+| **Chosen Source Split** | `gemini-3.8-flash (thinking=high)`: **9 (75%)** · `human_gold_rewrite`: **3 (25%)** |
+| **Failure Taxonomy Coverage** | **8 / 8** controlled failure modes triggered (`19` total tags; led by `stoichiometry_drift`) |
+| **Rubric Iterations** | `v1.0` baseline → [`v1.1`](rubrics/RUBRIC_v1.1.md) (Zero-Margin Tie Protocol & guard-digit policy) |
+
+![Failure Mode Distribution](assets/failure_modes.png)
+
+*See the full qualitative and quantitative breakdown in [CASE_STUDY.md](CASE_STUDY.md) and [notebooks/error_analysis.ipynb](notebooks/error_analysis.ipynb).*
+
+---
+
 ## Core Design
 
-* **4 Chemistry Subdomains (`data/prompts_raw.jsonl`):** 12 adversarial multi-step prompts spanning Organic Stereochemistry, Analytical Stoichiometry, Physical Thermodynamics, and Biochemistry Kinetics.
-* **Hard-Gate Rubric (`rubrics/RUBRIC_v1.0.md`):** Independent 1–5 scoring on `scientific_accuracy`, `stepwise_logic`, `stereochem_iupac_precision`, and `instruction_following` paired with an 8-category controlled failure taxonomy.
+* **4 Chemistry Subdomains (`data/prompts_raw.jsonl`):** 12 adversarial multi-step prompts targeting Walden inversion, CIP priority swaps, chair-conformer E2 constraints, back-titrations, buffer-capacity overflow, ultra-dilute acid $K_w$ equilibria, thermodynamics unit traps, and enzyme kinetics.
+* **Versioned Hard-Gate Rubric ([`RUBRIC_v1.0.md`](rubrics/RUBRIC_v1.0.md) → [`RUBRIC_v1.1.md`](rubrics/RUBRIC_v1.1.md)):** Independent 1–5 scoring on `scientific_accuracy`, `stepwise_logic`, `stereochem_iupac_precision`, and `instruction_following` paired with an 8-category controlled failure taxonomy and documented [CHANGELOG.md](rubrics/CHANGELOG.md).
 * **QA & HITL Escalation Rules:**
   * `chosen` must score **>= 4** on `scientific_accuracy`; if both candidate models fail (`<= 3`), a verified `human_gold_rewrite` replaces the chosen output.
   * `chosen` must beat `rejected` by **>= 2 total points** (or win strictly on `scientific_accuracy` over a fluent hallucination).
   * Any record with `confidence_score < 0.85` automatically escalates to `escalated_for_qa`.
-* **Reproducible Evaluation Runner (`scripts/fetch_candidates.py`):** Queries public models via the `google-genai` SDK with Search Grounding and Code Execution disabled while logging latency, token usage, and internal reasoning traces (`include_thoughts=True`).
-* **Zero-Dependency Local Annotator & Linter (`scripts/annotator_ui.py`, `scripts/validate_dataset.py`):** Browser-based side-by-side scoring workbench that enforces schema, enum, range, duplicate, and PII checks before writing TRL-compatible DPO JSONL (`prompt`, `chosen`, `rejected`).
+* **Reproducible Evaluation Runner (`scripts/fetch_candidates.py`):** Queries public Gemini models via the `google-genai` SDK with Search Grounding and Code Execution disabled while logging latency, token usage, and internal reasoning traces (`include_thoughts=True`).
+* **Zero-Dependency Local Annotator & Linter (`scripts/annotator_ui.py`, `scripts/validate_dataset.py`):** Browser-based side-by-side scoring workbench that auto-loads fetched pairs and thinking traces and enforces schema, enum, range, duplicate, and PII checks before exporting TRL-compatible DPO JSONL (`prompt`, `chosen`, `rejected`).
 
 ---
 
@@ -23,21 +40,26 @@ An open-source, NDA-safe **RLHF evaluation suite, hard-rubric specification, and
 
 ```text
 chem-rlhf-eval-suite/
-├── README.md                     # Project overview, schema, and usage
-├── CASE_STUDY.md                 # Qualitative & quantitative LLM error analysis (in progress)
+├── README.md                     # Executive summary, Batch 1 metrics, schema, and usage
+├── CASE_STUDY.md                 # 3-minute qualitative & quantitative LLM error analysis
 ├── LICENSE                       # MIT (code) + CC-BY-4.0 (dataset & rubrics)
+├── assets/
+│   ├── failure_modes.png         # Batch 1 failure-mode frequency chart
+│   └── subdomain_scores.png      # Chosen vs. Rejected scores across 4 chemistry pillars
 ├── rubrics/
 │   ├── RUBRIC_v1.0.md            # Baseline scoring anchors, QA gates, and failure taxonomy
-│   └── CHANGELOG.md              # Rubric iteration history
+│   ├── RUBRIC_v1.1.md            # Post-Batch 1 calibration update (tie protocol & guard digits)
+│   └── CHANGELOG.md              # Explicit diff between v1.0 and v1.1
 ├── data/
 │   ├── prompts_raw.jsonl         # 12 high-trap chemistry prompts across 4 subdomains
-│   ├── candidates_raw.jsonl      # Raw candidate outputs + thinking traces from API runner
-│   └── chem_preferences.jsonl    # Validated TRL-compatible DPO preference dataset
+│   ├── candidates_raw.jsonl      # Raw API candidate outputs + thinking traces
+│   └── chem_preferences.jsonl    # Validated TRL-compatible DPO preference dataset (12/12)
 ├── scripts/
 │   ├── fetch_candidates.py       # Locked-config Gemini API candidate generator
 │   ├── annotator_ui.py           # Local browser RLHF workbench with live QA validation
 │   └── validate_dataset.py       # Schema, gate, enum, and PII linter
-└── notebooks/                    # Error-analysis notebooks and failure-mode charts
+└── notebooks/
+    └── error_analysis.ipynb      # Pre-rendered error analysis and API telemetry notebook
 ```
 
 ---
