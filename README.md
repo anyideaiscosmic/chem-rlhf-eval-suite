@@ -1,7 +1,9 @@
 # chem-rlhf-eval-suite
+
 [![Validate Dataset](https://github.com/anyideaiscosmic/chem-rlhf-eval-suite/actions/workflows/validate.yml/badge.svg)](https://github.com/anyideaiscosmic/chem-rlhf-eval-suite/actions/workflows/validate.yml)
 [![License: MIT + CC-BY-4.0](https://img.shields.io/badge/License-MIT%20%2B%20CC--BY--4.0-blue.svg)](LICENSE)
 [![Dataset: TRL DPO JSONL](https://img.shields.io/badge/Format-TRL%20DPO%20JSONL-22c55e.svg)](data/chem_preferences.jsonl)
+
 An open-source, NDA-safe **RLHF evaluation suite, hard-rubric specification, and local annotation workbench** built to audit multi-step LLM reasoning across undergraduate-to-graduate chemistry.
 
 > **Data Provenance:** 100% original synthetic/academic trap prompts and public model outputs. Contains zero proprietary, confidential, or NDA-protected client data.
