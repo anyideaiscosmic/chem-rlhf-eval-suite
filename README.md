@@ -1,5 +1,7 @@
 # chem-rlhf-eval-suite
-
+[![Validate Dataset](https://github.com/anyideaiscosmic/chem-rlhf-eval-suite/actions/workflows/validate.yml/badge.svg)](https://github.com/anyideaiscosmic/chem-rlhf-eval-suite/actions/workflows/validate.yml)
+[![License: MIT + CC-BY-4.0](https://img.shields.io/badge/License-MIT%20%2B%20CC--BY--4.0-blue.svg)](LICENSE)
+[![Dataset: TRL DPO JSONL](https://img.shields.io/badge/Format-TRL%20DPO%20JSONL-22c55e.svg)](data/chem_preferences.jsonl)
 An open-source, NDA-safe **RLHF evaluation suite, hard-rubric specification, and local annotation workbench** built to audit multi-step LLM reasoning across undergraduate-to-graduate chemistry.
 
 > **Data Provenance:** 100% original synthetic/academic trap prompts and public model outputs. Contains zero proprietary, confidential, or NDA-protected client data.
@@ -24,7 +26,7 @@ An open-source, NDA-safe **RLHF evaluation suite, hard-rubric specification, and
 ---
 
 ## Core Design
-
+![Local Blind A/B Annotator Workbench](assets/annotator_ui.png)
 * **4 Chemistry Subdomains (`data/prompts_raw.jsonl`):** 12 adversarial multi-step prompts targeting Walden inversion, CIP priority swaps, chair-conformer E2 constraints, back-titrations, buffer-capacity overflow, ultra-dilute acid $K_w$ equilibria, thermodynamics unit traps, and enzyme kinetics.
 * **Versioned Hard-Gate Rubric ([`RUBRIC_v1.0.md`](rubrics/RUBRIC_v1.0.md) → [`RUBRIC_v1.1.md`](rubrics/RUBRIC_v1.1.md)):** Independent 1–5 scoring on `scientific_accuracy`, `stepwise_logic`, `stereochem_iupac_precision`, and `instruction_following` paired with an 8-category controlled failure taxonomy and documented [CHANGELOG.md](rubrics/CHANGELOG.md).
 * **QA & HITL Escalation Rules:**

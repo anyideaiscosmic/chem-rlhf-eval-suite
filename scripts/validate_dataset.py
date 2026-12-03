@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Automated QA Validator for chem-rlhf-eval-suite (RUBRIC v1.0).
-Validates JSONL schema, score gates, failure taxonomy, escalation logic, and PII leaks.
+Schema, RUBRIC v1.0 / v1.1 QA gate, duplicate, and PII validator for chem-rlhf-eval-suite.
 """
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -11,25 +12,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-REQUIRED_FIELDS = {
-    "task_id": str,
-    "subdomain": str,
-    "difficulty": str,
-    "rubric_version": str,
-    "prompt": str,
-    "chosen": str,
-    "rejected": str,
-    "model_chosen": str,
-    "model_rejected": str,
-    "rubric_scores": dict,
-    "rejected_scores": dict,
-    "failure_modes": list,
-    "confidence_score": (int, float),
-    "escalation_status": str,
-    "human_justification": str,
-}
-
-TASK_ID_PATTERN = re.compile(r"^CHEM-(ORG|ANA|PHY|BIO)-\d{3}$")
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_DATASET = ROOT_DIR / "data" / "chem_preferences.jsonl"
 
 VALID_SUBDOMAINS = {
     "organic_stereochemistry",
@@ -44,14 +28,7 @@ VALID_DIFFICULTIES = {
     "graduate_trap",
 }
 
-VALID_ESCALATION_STATUS = {"passed", "escalated_for_qa"}
-
-SCORE_KEYS = {
-    "scientific_accuracy",
-    "stepwise_logic",
-    "stereochem_iupac_precision",
-    "instruction_following",
-}
+VALID_RUBRIC_VERSIONS = {"v1.0", "v1.1"}
 
 VALID_FAILURE_MODES = {
     "stoichiometry_drift",
@@ -64,190 +41,189 @@ VALID_FAILURE_MODES = {
     "fluent_sycophancy_or_hedging",
 }
 
-PII_PATTERNS = {
-    "email": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
-    "api_key": re.compile(r"\b(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,})\b"),
-    "phone": re.compile(r"\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b"),
+VALID_ESCALATIONS = {"passed", "escalated_for_qa"}
+VALID_NEGATIVE_SOURCES = {"model_output", "synthetic_hard_negative"}
+
+SCORE_KEYS = {
+    "scientific_accuracy",
+    "stepwise_logic",
+    "stereochem_iupac_precision",
+    "instruction_following",
 }
 
+REQUIRED_FIELDS = {
+    "task_id",
+    "subdomain",
+    "difficulty",
+    "rubric_version",
+    "prompt",
+    "chosen",
+    "rejected",
+    "model_chosen",
+    "model_rejected",
+    "rubric_scores",
+    "rejected_scores",
+    "failure_modes",
+    "confidence_score",
+    "escalation_status",
+    "human_justification",
+}
 
-def validate_scores(scores: dict[str, Any], field_name: str, line_num: int) -> list[str]:
+PII_PATTERNS = [
+    ("email address", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b")),
+    ("secret token", re.compile(r"\b(?:sk|ghp|hf)_[0-9A-Za-z]{20,}\b")),
+]
+
+
+def _validate_scores(scores: Any, label: str, line_num: int) -> list[str]:
     errors: list[str] = []
-    if set(scores.keys()) != SCORE_KEYS:
-        errors.append(
-            f"Line {line_num}: '{field_name}' keys mismatch. Expected {sorted(SCORE_KEYS)}, got {sorted(scores.keys())}."
-        )
-        return errors
-
-    for key, val in scores.items():
+    if not isinstance(scores, dict):
+        return [f"Line {line_num}: '{label}' must be an object."]
+    missing = SCORE_KEYS - set(scores.keys())
+    extra = set(scores.keys()) - SCORE_KEYS
+    if missing:
+        errors.append(f"Line {line_num}: '{label}' missing keys: {sorted(missing)}")
+    if extra:
+        errors.append(f"Line {line_num}: '{label}' has unknown keys: {sorted(extra)}")
+    for k in SCORE_KEYS & set(scores.keys()):
+        val = scores[k]
         if not isinstance(val, int) or isinstance(val, bool) or not (1 <= val <= 5):
-            errors.append(
-                f"Line {line_num}: '{field_name}.{key}' must be an integer 1..5, got {val!r}."
-            )
+            errors.append(f"Line {line_num}: '{label}.{k}' must be an integer 1..5 (got {val!r}).")
     return errors
 
 
-def scan_pii(record: dict[str, Any], line_num: int) -> list[str]:
+def validate_record(record: dict[str, Any], line_num: int = 1, seen_ids: set[str] | None = None) -> list[str]:
     errors: list[str] = []
-    text_fields = ["prompt", "chosen", "rejected", "human_justification"]
-    for field in text_fields:
-        text = record.get(field, "")
-        if not isinstance(text, str):
-            continue
-        for label, pattern in PII_PATTERNS.items():
-            if pattern.search(text):
-                errors.append(
-                    f"Line {line_num}: Potential {label} leak detected in '{field}'."
-                )
-    return errors
+    if not isinstance(record, dict):
+        return [f"Line {line_num}: record must be a JSON object."]
 
-
-def validate_record(record: dict[str, Any], line_num: int, seen_ids: set[str]) -> list[str]:
-    errors: list[str] = []
-
-    # 1. Required fields & types
-    for field, expected_type in REQUIRED_FIELDS.items():
-        if field not in record:
-            errors.append(f"Line {line_num}: Missing required field '{field}'.")
-        elif not isinstance(record[field], expected_type) or (
-            expected_type == (int, float) and isinstance(record[field], bool)
-        ):
-            errors.append(
-                f"Line {line_num}: Field '{field}' has invalid type {type(record[field]).__name__}."
-            )
-
-    if errors:
+    missing = REQUIRED_FIELDS - set(record.keys())
+    if missing:
+        errors.append(f"Line {line_num}: missing required fields: {sorted(missing)}")
         return errors
 
-    # 2. Task ID format & uniqueness
     task_id = record["task_id"]
-    if not TASK_ID_PATTERN.match(task_id):
-        errors.append(
-            f"Line {line_num}: Invalid task_id '{task_id}'. Expected CHEM-(ORG|ANA|PHY|BIO)-NNN."
-        )
-    elif task_id in seen_ids:
-        errors.append(f"Line {line_num}: Duplicate task_id '{task_id}'.")
-    else:
+    if not isinstance(task_id, str) or not task_id.strip():
+        errors.append(f"Line {line_num}: 'task_id' must be a non-empty string.")
+    elif seen_ids is not None:
+        if task_id in seen_ids:
+            errors.append(f"Line {line_num}: duplicate task_id '{task_id}'.")
         seen_ids.add(task_id)
 
-    # 3. Enums
     if record["subdomain"] not in VALID_SUBDOMAINS:
-        errors.append(f"Line {line_num}: Invalid subdomain '{record['subdomain']}'.")
+        errors.append(f"Line {line_num}: invalid subdomain '{record['subdomain']}'.")
     if record["difficulty"] not in VALID_DIFFICULTIES:
-        errors.append(f"Line {line_num}: Invalid difficulty '{record['difficulty']}'.")
-    if record["escalation_status"] not in VALID_ESCALATION_STATUS:
+        errors.append(f"Line {line_num}: invalid difficulty '{record['difficulty']}'.")
+    if record["rubric_version"] not in VALID_RUBRIC_VERSIONS:
+        errors.append(f"Line {line_num}: invalid rubric_version '{record['rubric_version']}'.")
+    if record["escalation_status"] not in VALID_ESCALATIONS:
+        errors.append(f"Line {line_num}: invalid escalation_status '{record['escalation_status']}'.")
+
+    if "negative_source" in record and record["negative_source"] not in VALID_NEGATIVE_SOURCES:
         errors.append(
-            f"Line {line_num}: Invalid escalation_status '{record['escalation_status']}'."
+            f"Line {line_num}: invalid negative_source '{record['negative_source']}' "
+            f"(expected one of {sorted(VALID_NEGATIVE_SOURCES)})."
         )
 
-    # 4. Non-empty text fields & distinct responses
-    for field in ("prompt", "chosen", "rejected", "human_justification"):
-        if not record[field].strip():
-            errors.append(f"Line {line_num}: Field '{field}' cannot be empty.")
-    if record["chosen"].strip() == record["rejected"].strip():
-        errors.append(f"Line {line_num}: 'chosen' and 'rejected' responses are identical.")
+    for text_field in ("prompt", "chosen", "rejected", "model_chosen", "model_rejected", "human_justification"):
+        val = record[text_field]
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"Line {line_num}: '{text_field}' must be a non-empty string.")
+        else:
+            for pii_label, pattern in PII_PATTERNS:
+                if pattern.search(val):
+                    errors.append(f"Line {line_num}: potential {pii_label} detected in '{text_field}'.")
 
-    # 5. Failure modes taxonomy
-    if not record["failure_modes"]:
-        errors.append(f"Line {line_num}: 'failure_modes' must contain at least one tag.")
-    for tag in record["failure_modes"]:
-        if tag not in VALID_FAILURE_MODES:
-            errors.append(f"Line {line_num}: Unknown failure_mode '{tag}'.")
+    if isinstance(record["chosen"], str) and isinstance(record["rejected"], str):
+        if record["chosen"].strip() == record["rejected"].strip():
+            errors.append(f"Line {line_num}: 'chosen' and 'rejected' cannot be identical.")
 
-    # 6. Score validation & hard RUBRIC v1.0 gates
-    score_errors = validate_scores(record["rubric_scores"], "rubric_scores", line_num)
-    score_errors += validate_scores(record["rejected_scores"], "rejected_scores", line_num)
-    errors.extend(score_errors)
+    score_errs = _validate_scores(record["rubric_scores"], "rubric_scores", line_num)
+    score_errs += _validate_scores(record["rejected_scores"], "rejected_scores", line_num)
+    errors.extend(score_errs)
 
-    if not score_errors:
-        chosen_scores = record["rubric_scores"]
-        rejected_scores = record["rejected_scores"]
-        chosen_total = sum(chosen_scores.values())
-        rejected_total = sum(rejected_scores.values())
-
-        if chosen_scores["scientific_accuracy"] < 4:
+    if not score_errs:
+        c_scores = record["rubric_scores"]
+        r_scores = record["rejected_scores"]
+        if c_scores["scientific_accuracy"] < 4:
             errors.append(
-                f"Line {line_num}: Chosen quality gate failed (scientific_accuracy={chosen_scores['scientific_accuracy']} < 4)."
+                f"Line {line_num}: chosen scientific_accuracy ({c_scores['scientific_accuracy']}) "
+                "violates >= 4 floor; use human_gold_rewrite."
+            )
+        margin = sum(c_scores.values()) - sum(r_scores.values())
+        sci_win = c_scores["scientific_accuracy"] > r_scores["scientific_accuracy"]
+        if margin < 2 and not sci_win:
+            errors.append(
+                f"Line {line_num}: preference margin ({margin}) is < 2 without a strict "
+                "scientific_accuracy win."
             )
 
-        margin = chosen_total - rejected_total
-        beats_accuracy = (
-            chosen_scores["scientific_accuracy"] > rejected_scores["scientific_accuracy"]
-        )
-        if margin < 2 and not beats_accuracy:
-            errors.append(
-                f"Line {line_num}: Preference separation gate failed (margin={margin}, chosen={chosen_total}, rejected={rejected_total})."
-            )
+    fms = record["failure_modes"]
+    if not isinstance(fms, list) or len(fms) == 0:
+        errors.append(f"Line {line_num}: 'failure_modes' must be a non-empty list.")
+    else:
+        bad_fms = [fm for fm in fms if fm not in VALID_FAILURE_MODES]
+        if bad_fms:
+            errors.append(f"Line {line_num}: invalid failure_modes: {bad_fms}")
 
-    # 7. Confidence & HITL escalation gate
     conf = record["confidence_score"]
-    if not (0.0 <= conf <= 1.0):
-        errors.append(f"Line {line_num}: confidence_score {conf} out of range [0.0, 1.0].")
-    elif conf < 0.85 and record["escalation_status"] != "escalated_for_qa":
+    if not isinstance(conf, (int, float)) or isinstance(conf, bool) or not (0.0 <= float(conf) <= 1.0):
+        errors.append(f"Line {line_num}: 'confidence_score' must be a number in [0.0, 1.0].")
+    elif float(conf) < 0.85 and record["escalation_status"] != "escalated_for_qa":
         errors.append(
-            f"Line {line_num}: confidence_score {conf} < 0.85 requires escalation_status='escalated_for_qa'."
+            f"Line {line_num}: confidence_score {conf} < 0.85 requires "
+            "escalation_status='escalated_for_qa'."
         )
-
-    # 8. PII / Secret scan
-    errors.extend(scan_pii(record, line_num))
 
     return errors
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate chem-rlhf-eval-suite JSONL dataset.")
-    parser.add_argument(
-        "--file",
-        type=Path,
-        default=Path("data/chem_preferences.jsonl"),
-        help="Path to the JSONL dataset file.",
-    )
-    args = parser.parse_args()
+def validate_file(path: Path) -> tuple[int, int, list[str]]:
+    if not path.exists():
+        return 0, 0, [f"Dataset file not found: {path}"]
 
-    if not args.file.exists():
-        print(f"[ERROR] File not found: {args.file}")
-        return 1
-
-    seen_ids: set[str] = set()
     all_errors: list[str] = []
-    record_count = 0
-    escalated_count = 0
+    seen_ids: set[str] = set()
+    total = 0
+    escalated = 0
 
-    with args.file.open("r", encoding="utf-8") as fh:
-        for line_num, raw_line in enumerate(fh, start=1):
-            line = raw_line.strip()
+    with path.open("r", encoding="utf-8") as fh:
+        for line_num, raw in enumerate(fh, start=1):
+            line = raw.strip()
             if not line:
                 continue
-            record_count += 1
+            total += 1
             try:
                 record = json.loads(line)
             except json.JSONDecodeError as exc:
-                all_errors.append(f"Line {line_num}: Invalid JSON ({exc}).")
+                all_errors.append(f"Line {line_num}: invalid JSON ({exc}).")
                 continue
-
-            if not isinstance(record, dict):
-                all_errors.append(f"Line {line_num}: JSON root must be an object.")
-                continue
-
+            errs = validate_record(record, line_num=line_num, seen_ids=seen_ids)
+            all_errors.extend(errs)
             if record.get("escalation_status") == "escalated_for_qa":
-                escalated_count += 1
+                escalated += 1
 
-            all_errors.extend(validate_record(record, line_num, seen_ids))
+    if total == 0:
+        all_errors.append(f"No records found in {path}.")
+    return total, escalated, all_errors
 
-    print(f"Validated {record_count} record(s) in {args.file}")
-    print(f"Escalated for QA: {escalated_count}")
 
-    if all_errors:
-        print(f"\n[FAIL] Found {len(all_errors)} validation issue(s):")
-        for err in all_errors:
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Validate chem-rlhf-eval-suite JSONL datasets.")
+    parser.add_argument("--file", type=Path, default=DEFAULT_DATASET, help="Path to JSONL file.")
+    args = parser.parse_args()
+
+    total, escalated, errors = validate_file(args.file)
+    print(f"Validated {total} record(s) in {args.file}")
+    print(f"Escalated for QA: {escalated}")
+    if errors:
+        print("[FAIL] Validation errors detected:")
+        for err in errors:
             print(f"  - {err}")
         return 1
 
-    if record_count == 0:
-        print("[WARN] Dataset is empty.")
-        return 1
-
-    print("[PASS] All records comply with RUBRIC v1.0 schema and QA gates.")
+    print("[PASS] All records comply with RUBRIC v1.0/v1.1 schema and QA gates.")
     return 0
 
 

@@ -1,0 +1,27 @@
+name: Validate Chemistry RLHF Dataset
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  qa-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install pytest
+      - name: Run validator unit tests
+        run: pytest -v
+      - name: Validate primary preference dataset
+        run: python scripts/validate_dataset.py --file data/chem_preferences.jsonl
+      - name: Validate calibration batch (if present)
+        run: |
+          if [ -f data/calibration_batch.jsonl ]; then
+            python scripts/validate_dataset.py --file data/calibration_batch.jsonl
+          fi
