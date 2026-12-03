@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Zero-dependency local browser UI for annotating chem-rlhf-eval-suite.
-Runs live RUBRIC v1.0 validation via scripts/validate_dataset.py before saving.
+Auto-loads fetched candidate pairs and thinking traces from data/candidates_raw.jsonl
+and runs live RUBRIC v1.0 validation via scripts/validate_dataset.py before saving.
 """
 
 import json
@@ -14,6 +15,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
 PROMPTS_FILE = ROOT_DIR / "data" / "prompts_raw.jsonl"
+CANDIDATES_FILE = ROOT_DIR / "data" / "candidates_raw.jsonl"
 PREFS_FILE = ROOT_DIR / "data" / "chem_preferences.jsonl"
 
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -51,21 +53,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .top-bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--border); padding: 14px 18px; border-radius: 10px; margin-bottom: 16px; }
   .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #0ea5e922; color: var(--accent); border: 1px solid #0ea5e955; }
   .badge.done { background: #22c55e22; color: var(--ok); border-color: #22c55e55; }
+  .badge.fetched { background: #a855f722; color: #c084fc; border-color: #a855f755; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
   label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
   select, input[type="text"], input[type="number"], textarea {
     width: 100%; background: #0f172a; color: var(--text); border: 1px solid var(--border);
     border-radius: 7px; padding: 9px 11px; font-size: 0.92rem;
   }
-  textarea { min-height: 160px; resize: vertical; line-height: 1.45; }
+  textarea { min-height: 190px; resize: vertical; line-height: 1.45; }
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   @media (max-width: 900px) { .grid-2, .grid-4 { grid-template-columns: 1fr; } }
   .prompt-box { background: #0b1220; border: 1px solid var(--border); padding: 12px; border-radius: 8px; white-space: pre-wrap; line-height: 1.5; margin-top: 8px; }
   .btn { cursor: pointer; border: none; border-radius: 7px; padding: 9px 14px; font-weight: 600; font-size: 0.88rem; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .btn-primary { background: var(--accent); color: #0f172a; }
   .btn-secondary { background: #334155; color: var(--text); }
   .btn-warn { background: #f59e0b33; color: var(--warn); border: 1px solid #f59e0b66; }
+  .btn-purple { background: #a855f733; color: #d8b4fe; border: 1px solid #a855f766; }
   .row-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
   .chip { display: flex; align-items: center; gap: 6px; background: #0f172a; border: 1px solid var(--border); padding: 6px 10px; border-radius: 7px; font-size: 0.82rem; cursor: pointer; }
@@ -73,7 +78,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .status { padding: 12px 14px; border-radius: 8px; margin-top: 12px; font-size: 0.9rem; display: none; white-space: pre-wrap; }
   .status.ok { display: block; background: #22c55e22; border: 1px solid var(--ok); color: #bbf7d0; }
   .status.err { display: block; background: #ef444422; border: 1px solid var(--err); color: #fecaca; }
+  .status.info { display: block; background: #0ea5e922; border: 1px solid var(--accent); color: #bae6fd; }
   .score-summary { font-size: 0.88rem; color: var(--muted); margin-top: 8px; }
+  details { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
+  summary { cursor: pointer; font-weight: 600; font-size: 0.88rem; color: #c084fc; }
+  .trace-pre { white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; color: #cbd5e1; max-height: 220px; overflow-y: auto; background: #0f172a; padding: 10px; border-radius: 6px; border: 1px solid var(--border); margin: 6px 0 0; }
 </style>
 </head>
 <body>
@@ -81,9 +90,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <div class="top-bar">
   <div>
     <h1>chem-rlhf-eval-suite — Local Annotator</h1>
-    <div style="font-size:0.85rem;color:var(--muted);">RUBRIC v1.0 · Live QA Gate Enforcement · Zero-Dependency JSONL Writer</div>
+    <div style="font-size:0.85rem;color:var(--muted);">RUBRIC v1.0 · Auto-Loads API Candidates &amp; Thinking Traces · Live QA Gate Enforcement</div>
   </div>
-  <div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <span id="fetchedCountBadge" class="badge fetched">Loading...</span>
     <span id="progressBadge" class="badge">Loading...</span>
   </div>
 </div>
@@ -94,14 +104,29 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <label for="taskSelect">Select Prompt (Task ID)</label>
       <select id="taskSelect"></select>
     </div>
-    <div style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;">
+    <div style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;">
       <button class="btn btn-secondary" type="button" onclick="copyPrompt()">Copy Prompt</button>
+      <button id="reloadCandBtn" class="btn btn-purple" type="button" onclick="applyFetchedCandidates(true)">Reload Fetched Pair</button>
       <button class="btn btn-warn" type="button" onclick="swapSides()">Swap Chosen ↔ Rejected</button>
       <span id="metaBadge" class="badge"></span>
       <span id="doneBadge" class="badge done" style="display:none;">Annotated</span>
     </div>
   </div>
   <div id="promptText" class="prompt-box"></div>
+
+  <details id="tracePanel" style="display:none;">
+    <summary id="traceSummary">View Fetched Model Thinking Traces &amp; Metadata</summary>
+    <div class="grid-2" style="margin-top:10px;">
+      <div>
+        <div id="traceLabelB" style="font-size:0.82rem;color:var(--ok);font-weight:600;"></div>
+        <pre id="traceBodyB" class="trace-pre"></pre>
+      </div>
+      <div>
+        <div id="traceLabelA" style="font-size:0.82rem;color:var(--warn);font-weight:600;"></div>
+        <pre id="traceBodyA" class="trace-pre"></pre>
+      </div>
+    </div>
+  </details>
 </div>
 
 <div class="grid-2">
@@ -109,11 +134,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <h3 style="margin-top:0;color:var(--ok);">Chosen Response (Must score Scientific Accuracy ≥ 4)</h3>
     <label for="modelChosen">Model Name (or use "human_gold_rewrite")</label>
     <div style="display:flex;gap:8px;margin-bottom:10px;">
-      <input id="modelChosen" type="text" placeholder="e.g. deepseek-v3 or human_gold_rewrite" />
+      <input id="modelChosen" type="text" placeholder="e.g. gemini-3.8-flash (thinking=high) or human_gold_rewrite" />
       <button class="btn btn-secondary" type="button" style="white-space:nowrap;" onclick="document.getElementById('modelChosen').value='human_gold_rewrite'">Set Gold Rewrite</button>
     </div>
     <label for="chosenText">Chosen Output</label>
-    <textarea id="chosenText" placeholder="Paste the stronger/verified response here..."></textarea>
+    <textarea id="chosenText" placeholder="Auto-populated from candidates_raw.jsonl, or paste from AI Studio Compare Mode..."></textarea>
 
     <div class="grid-4" style="margin-top:12px;">
       <div><label>Sci. Acc (1–5)</label><input id="c_sci" type="number" min="1" max="5" value="5" oninput="updateSummary()" /></div>
@@ -126,9 +151,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="card">
     <h3 style="margin-top:0;color:var(--err);">Rejected Response</h3>
     <label for="modelRejected">Model Name</label>
-    <input id="modelRejected" type="text" placeholder="e.g. llama-3.1-8b-instant" style="margin-bottom:10px;" />
+    <input id="modelRejected" type="text" placeholder="e.g. gemini-3.5-flash-lite (thinking=minimal)" style="margin-bottom:10px;" />
     <label for="rejectedText">Rejected Output</label>
-    <textarea id="rejectedText" placeholder="Paste the flawed model response here..."></textarea>
+    <textarea id="rejectedText" placeholder="Auto-populated from candidates_raw.jsonl, or paste from AI Studio Compare Mode..."></textarea>
 
     <div class="grid-4" style="margin-top:12px;">
       <div><label>Sci. Acc (1–5)</label><input id="r_sci" type="number" min="1" max="5" value="2" oninput="updateSummary()" /></div>
@@ -159,20 +184,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   <div style="margin-top:14px;">
     <label for="justification">Human Chemistry Justification (concise audit note explaining the exact error)</label>
-    <textarea id="justification" style="min-height:90px;" placeholder="Explain why Chosen beats Rejected and cite the specific chemical/math error..."></textarea>
+    <textarea id="justification" style="min-height:95px;" placeholder="Explain why Chosen beats Rejected and cite the specific chemical/math error..."></textarea>
   </div>
 
   <div id="scoreSummary" class="score-summary"></div>
 
   <div class="row-actions">
-    <button class="btn btn-primary" type="button" onclick="saveRecord()">Validate & Save to chem_preferences.jsonl</button>
+    <button class="btn btn-primary" type="button" onclick="saveRecord()">Validate &amp; Save to chem_preferences.jsonl</button>
     <button class="btn btn-secondary" type="button" onclick="nextUnannotated()">Jump to Next Unannotated →</button>
   </div>
   <div id="statusBox" class="status"></div>
 </div>
 
 <script>
-let STATE = { prompts: [], prefsById: {}, failureModes: [] };
+let STATE = { prompts: [], prefsById: {}, candidatesById: {}, failureModes: [] };
 
 async function loadState(preserveId = null) {
   const res = await fetch('/api/state');
@@ -180,7 +205,9 @@ async function loadState(preserveId = null) {
   renderFailureChips();
   renderTaskDropdown(preserveId);
   const doneCount = Object.keys(STATE.prefsById).length;
+  const fetchedCount = Object.keys(STATE.candidatesById).length;
   document.getElementById('progressBadge').textContent = `${doneCount} / ${STATE.prompts.length} Annotated`;
+  document.getElementById('fetchedCountBadge').textContent = `${fetchedCount} / ${STATE.prompts.length} API Pairs Ready`;
 }
 
 function renderFailureChips() {
@@ -200,8 +227,11 @@ function renderTaskDropdown(preserveId) {
   STATE.prompts.forEach(p => {
     const opt = document.createElement('option');
     const isDone = Boolean(STATE.prefsById[p.task_id]);
+    const hasCand = Boolean(STATE.candidatesById[p.task_id]);
+    const prefix = isDone ? '✓ ' : (hasCand ? '⚡ ' : '○ ');
+    const tag = !isDone && hasCand ? ' · API ready' : (!isDone ? ' · web paste' : '');
     opt.value = p.task_id;
-    opt.textContent = `${isDone ? '✓ ' : '○ '}${p.task_id} [${p.subdomain} · ${p.difficulty}]`;
+    opt.textContent = `${prefix}${p.task_id} [${p.subdomain} · ${p.difficulty}${tag}]`;
     sel.appendChild(opt);
   });
   sel.onchange = () => loadTask(sel.value);
@@ -211,19 +241,75 @@ function renderTaskDropdown(preserveId) {
   loadTask(sel.value);
 }
 
+function renderTracePanel(cand) {
+  const panel = document.getElementById('tracePanel');
+  const btn = document.getElementById('reloadCandBtn');
+  if (!cand || !cand.candidates || !cand.candidates.model_a || !cand.candidates.model_b) {
+    panel.style.display = 'none';
+    btn.disabled = true;
+    return;
+  }
+  const a = cand.candidates.model_a;
+  const b = cand.candidates.model_b;
+  btn.disabled = false;
+  panel.style.display = 'block';
+  panel.open = false;
+
+  document.getElementById('traceLabelB').textContent =
+    `Model B: ${b.label} · ${b.latency_sec ?? '?'}s · thinking tokens: ${b.thinking_tokens ?? 'n/a'}`;
+  document.getElementById('traceBodyB').textContent =
+    b.thought_summary ? b.thought_summary : '(No thought summary returned for Model B)';
+
+  document.getElementById('traceLabelA').textContent =
+    `Model A: ${a.label} · ${a.latency_sec ?? '?'}s · thinking tokens: ${a.thinking_tokens ?? 'n/a'}`;
+  document.getElementById('traceBodyA').textContent =
+    a.thought_summary ? a.thought_summary : '(No thought summary returned for Model A)';
+}
+
+function applyFetchedCandidates(showNotice = false) {
+  const taskId = document.getElementById('taskSelect').value;
+  const cand = STATE.candidatesById[taskId];
+  if (!cand || !cand.candidates || !cand.candidates.model_a || !cand.candidates.model_b) {
+    showStatus('No fetched API pair in candidates_raw.jsonl for this task. Paste from AI Studio Compare Mode.', 'info');
+    return;
+  }
+  const a = cand.candidates.model_a;
+  const b = cand.candidates.model_b;
+  document.getElementById('modelChosen').value = b.label || b.model_id;
+  document.getElementById('chosenText').value = b.response_text || '';
+  document.getElementById('modelRejected').value = a.label || a.model_id;
+  document.getElementById('rejectedText').value = a.response_text || '';
+  if (showNotice) {
+    showStatus(`Loaded fetched API pair for ${taskId} (Model B -> Chosen, Model A -> Rejected). Verify chemistry, then swap or use human_gold_rewrite if needed.`, 'info');
+  }
+}
+
 function loadTask(taskId) {
   const p = STATE.prompts.find(x => x.task_id === taskId);
   if (!p) return;
   document.getElementById('promptText').textContent = p.prompt;
   document.getElementById('metaBadge').textContent = `${p.subdomain} | ${p.difficulty}`;
   const existing = STATE.prefsById[taskId];
+  const cand = STATE.candidatesById[taskId];
+
   document.getElementById('doneBadge').style.display = existing ? 'inline-block' : 'none';
   document.getElementById('statusBox').className = 'status';
+  renderTracePanel(cand);
 
-  document.getElementById('modelChosen').value = existing ? existing.model_chosen : '';
-  document.getElementById('chosenText').value = existing ? existing.chosen : '';
-  document.getElementById('modelRejected').value = existing ? existing.model_rejected : '';
-  document.getElementById('rejectedText').value = existing ? existing.rejected : '';
+  if (existing) {
+    document.getElementById('modelChosen').value = existing.model_chosen;
+    document.getElementById('chosenText').value = existing.chosen;
+    document.getElementById('modelRejected').value = existing.model_rejected;
+    document.getElementById('rejectedText').value = existing.rejected;
+  } else if (cand && cand.candidates && cand.candidates.model_a && cand.candidates.model_b) {
+    applyFetchedCandidates(true);
+  } else {
+    document.getElementById('modelChosen').value = 'gemini-3.8-flash (thinking=high)';
+    document.getElementById('chosenText').value = '';
+    document.getElementById('modelRejected').value = 'gemini-3.5-flash-lite (thinking=minimal)';
+    document.getElementById('rejectedText').value = '';
+    showStatus('Not in candidates_raw.jsonl yet — run this prompt in AI Studio Compare Mode (0 API RPD) and paste both outputs below.', 'info');
+  }
 
   const cs = existing ? existing.rubric_scores : { scientific_accuracy: 5, stepwise_logic: 5, stereochem_iupac_precision: 5, instruction_following: 5 };
   const rs = existing ? existing.rejected_scores : { scientific_accuracy: 2, stepwise_logic: 3, stereochem_iupac_precision: 2, instruction_following: 4 };
@@ -273,20 +359,20 @@ function swapSides() {
 async function copyPrompt() {
   const text = document.getElementById('promptText').textContent;
   await navigator.clipboard.writeText(text);
-  showStatus('Prompt copied to clipboard.', true);
+  showStatus('Prompt copied to clipboard.', 'ok');
 }
 
 function nextUnannotated() {
   const next = STATE.prompts.find(p => !STATE.prefsById[p.task_id]);
-  if (!next) { showStatus('All Batch 1 prompts are annotated!', true); return; }
+  if (!next) { showStatus('All Batch 1 prompts are annotated!', 'ok'); return; }
   document.getElementById('taskSelect').value = next.task_id;
   loadTask(next.task_id);
 }
 
-function showStatus(msg, ok) {
+function showStatus(msg, level) {
   const box = document.getElementById('statusBox');
   box.textContent = msg;
-  box.className = 'status ' + (ok ? 'ok' : 'err');
+  box.className = 'status ' + level;
 }
 
 async function saveRecord() {
@@ -329,11 +415,11 @@ async function saveRecord() {
   });
   const data = await res.json();
   if (!res.ok) {
-    showStatus('Validation failed:\n- ' + data.errors.join('\n- '), false);
+    showStatus('Validation failed:\n- ' + data.errors.join('\n- '), 'err');
     return;
   }
   await loadState(taskId);
-  showStatus(`[PASS] Saved ${taskId} to data/chem_preferences.jsonl (${data.total} total records).`, true);
+  showStatus(`[PASS] Saved ${taskId} to data/chem_preferences.jsonl (${data.total} total records).`, 'ok');
 }
 
 loadState();
@@ -365,11 +451,18 @@ class AnnotatorHandler(BaseHTTPRequestHandler):
         if self.path == "/api/state":
             prompts = load_jsonl(PROMPTS_FILE)
             prefs = load_jsonl(PREFS_FILE)
+            candidates = load_jsonl(CANDIDATES_FILE)
             prefs_by_id = {r["task_id"]: r for r in prefs}
+            candidates_by_id = {
+                r["task_id"]: r
+                for r in candidates
+                if "model_a" in r.get("candidates", {}) and "model_b" in r.get("candidates", {})
+            }
             self._send_json(
                 {
                     "prompts": prompts,
                     "prefsById": prefs_by_id,
+                    "candidatesById": candidates_by_id,
                     "failureModes": sorted(VALID_FAILURE_MODES),
                 }
             )
@@ -409,7 +502,7 @@ class AnnotatorHandler(BaseHTTPRequestHandler):
         self._send_json({"ok": True, "total": len(prefs)})
 
     def log_message(self, format: str, *args) -> None:
-        return  # Keep terminal output clean
+        return
 
 
 def main() -> None:
