@@ -3,6 +3,7 @@
 [![Validate Dataset](https://github.com/anyideaiscosmic/chem-rlhf-eval-suite/actions/workflows/validate.yml/badge.svg)](https://github.com/anyideaiscosmic/chem-rlhf-eval-suite/actions/workflows/validate.yml)
 [![License: MIT + CC-BY-4.0](https://img.shields.io/badge/License-MIT%20%2B%20CC--BY--4.0-blue.svg)](LICENSE)
 [![Dataset: TRL DPO JSONL](https://img.shields.io/badge/Format-TRL%20DPO%20JSONL-22c55e.svg)](data/chem_preferences.jsonl)
+[![Hugging Face Dataset](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Dataset-FFD21E.svg)](https://huggingface.co/datasets/anyideaiscosmic/chem-rlhf-eval-suite)
 
 > **Executive Summary:** Generalist preference rating and uncalibrated LLM-as-a-Judge setups routinely reward polished, textbook-sounding STEM responses that contain silent stoichiometric, stereochemical, or thermodynamic errors. This repository is a production-style **domain evaluation benchmark, versioned hard-gate rubric (`v1.0 → v1.1`), Blind A/B annotation workbench, CI data-hygiene pipeline, and LLM-as-a-Judge audit harness** demonstrating how to turn raw model failures into clean, TRL-ready post-training data.
 
